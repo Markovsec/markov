@@ -21,7 +21,7 @@ import (
 type decisionView struct {
 	RuleVersion     string   `json:"rule_version"`
 	Mode            string   `json:"mode"`
-	EventID         string   `json:"event_id"`
+	RequestID 		string   `json:"request_id"`
 	AccountToken    string   `json:"account_token"`
 	Score           int      `json:"score"`
 	Action          string   `json:"action"`

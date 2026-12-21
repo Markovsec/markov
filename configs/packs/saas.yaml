@@ -1,0 +1,56 @@
+version: "2026.12-saas-v1"
+description: "SaaS & AI platform abuse pack (Free-Trial Farming, API Credit Exhaustion, Seat Sharing)"
+
+thresholds:
+  step_up: 35
+  block: 70
+
+rules:
+  - id: SAAS_TRIAL_FARM_DEVICE
+    event_states: ["trial.started"]
+    description: "Multiple free trials or starter credit grants claimed from the same device_hash"
+    signal: device_account_velocity
+    params:
+      window: "720h" # 30 days
+      max_accounts: 1
+    weight: 70
+    action: BLOCK
+
+  - id: SAAS_DISPOSABLE_TRIAL_EMAIL
+    event_states: ["trial.started"]
+    description: "Disposable or high-entropy email attempting to claim free compute/API credits"
+    signal: email_entropy_or_disposable
+    params:
+      min_entropy: 3.6
+      block_disposable_domains: true
+    weight: 45
+    action: STEP_UP
+
+  - id: SAAS_API_CREDIT_BURST
+    event_states: ["api.usage_spike"]
+    description: "Account consumption exceeds EWMA baseline by 5x (stolen API key or automated scraping)"
+    signal: amount_ewma_zscore
+    params:
+      multiplier: 5.0
+    weight: 55
+    action: STEP_UP
+
+  - id: SAAS_RAPID_TRIAL_TO_MAX_USAGE
+    event_states: ["api.usage_spike"]
+    description: "Markov transition anomaly: signup -> trial started -> max usage burst within 15 minutes"
+    signal: state_transition_sequence
+    params:
+      sequence: ["auth.signup", "trial.started", "api.usage_spike"]
+      max_elapsed: "15m"
+    weight: 70
+    action: BLOCK
+
+  - id: SAAS_ACCOUNT_SUBNET_SPREAD
+    event_states: ["auth.login"]
+    description: "Single account accessed across too many distinct /24 subnets in 24h (credential/seat sharing)"
+    signal: account_subnet_velocity
+    params:
+      window: "24h"
+      max_subnets: 6
+    weight: 35
+    action: STEP_UP

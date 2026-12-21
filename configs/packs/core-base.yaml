@@ -1,0 +1,66 @@
+version: "2026.12-core-base-v1"
+description: "Universal Auth, Bot Prevention, and Account Takeover (ATO) baseline pack"
+
+thresholds:
+  step_up: 35
+  block: 70
+
+rules:
+  - id: CORE_BOT_EMAIL_PATTERN
+    event_states: ["auth.signup"]
+    description: "Flags high-entropy or disposable email addresses common in automated signups"
+    signal: email_entropy_or_disposable
+    params:
+      min_entropy: 3.8
+      block_disposable_domains: true
+    weight: 30
+    action: STEP_UP
+
+  - id: CORE_SIGNUP_DEVICE_FARM
+    event_states: ["auth.signup"]
+    description: "Multiple distinct accounts created from the same device_hash within 24h"
+    signal: device_account_velocity
+    params:
+      window: "24h"
+      max_accounts: 2
+    weight: 55
+    action: BLOCK
+
+  - id: CORE_SIGNUP_SUBNET_BURST
+    event_states: ["auth.signup"]
+    description: "CGNAT-safe /24 subnet burst threshold to catch scripted signups without penalizing mobile carriers"
+    signal: ip_subnet_velocity
+    params:
+      window: "10m"
+      max_events: 25
+    weight: 25
+    action: STEP_UP
+
+  - id: CORE_LOGIN_CREDENTIAL_STUFFING
+    event_states: ["auth.login"]
+    description: "High-frequency login attempts from a single device across multiple accounts"
+    signal: device_account_velocity
+    params:
+      window: "15m"
+      max_accounts: 5
+    weight: 60
+    action: BLOCK
+
+  - id: CORE_LOGIN_NEW_DEVICE_NEW_SUBNET
+    event_states: ["auth.login"]
+    description: "Unseen device_hash paired with a new /24 ip_subnet for an established account"
+    signal: unseen_device_and_subnet
+    params:
+      lookback: "30d"
+    weight: 35
+    action: STEP_UP
+
+  - id: CORE_ATO_PROFILE_CHANGE_SEQUENCE
+    event_states: ["account.security_changed"]
+    description: "Markov transition anomaly: new-device login followed immediately by email/password/MFA change"
+    signal: state_transition_sequence
+    params:
+      sequence: ["auth.login", "account.security_changed"]
+      max_elapsed: "5m"
+    weight: 65
+    action: STEP_UP

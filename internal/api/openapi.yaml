@@ -1,0 +1,374 @@
+openapi: 3.1.0
+info:
+  title: Markov Fraud & Risk Evaluation Sidecar API
+  version: 0.1.0
+  summary: Instant, zero-PII fraud risk sidecar for Nigerian payment, e-commerce, insurance and digital rails.
+  description: |
+    Markov runs as a loopback-only sidecar (`127.0.0.1:8080`) beside your payment,
+    wallet, or lending backend. It evaluates transactions against the embedded
+    Nigeria Pack (`2026.12-ng-v1`) or custom YAML rules, tokenizes PII in-memory
+    via HMAC-SHA256, and appends tamper-evident SHA-256 hash-chained records to a
+    local JSONL audit log.
+  contact:
+    name: Markov Security
+    url: https://github.com/Markovsec/markov
+
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local loopback sidecar (default)
+
+tags:
+  - name: Evaluation
+    description: Real-time transaction risk scoring
+  - name: Health
+    description: Sidecar liveness and readiness probes
+
+paths:
+  /v1/evaluate:
+    post:
+      tags:
+        - Evaluation
+      operationId: evaluateTransaction
+      summary: Evaluate a transaction for fraud and compliance risk
+      description: |
+        Scores a payout, transfer, or disbursement payload in real time.
+        Strict JSON decoding is enforced (`DisallowUnknownFields`): unknown fields
+        are rejected with `400 Bad Request`. Always branch your application logic
+        on `effective_action` rather than `action` so `shadow` mode can run safely
+        in production without blocking users.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvaluateRequest"
+            examples:
+              nairaPayout:
+                summary: Standard Naira NIP payout
+                value:
+                  request_id: "req_01JFX9K2M8P4Q7R1"
+                  timestamp: "2026-12-21T10:30:00Z"
+                  route: "/v1/payouts"
+                  method: "POST"
+                  account_id: "acct_0123456789"
+                  ip_subnet: "102.89.32.0/24"
+                  amount_minor: 25000000
+                  currency: "NGN"
+                  destination_account: "0123456789"
+                  destination_bank_code: "058"
+                  email: "ada.okafor@example.ng"
+                  declared_name: "Adaeze Okafor"
+                  account_name: "Adaeze Okafor"
+      responses:
+        "200":
+          description: Risk evaluation completed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Decision"
+              examples:
+                allowDecision:
+                  summary: Low-risk ALLOW decision
+                  value:
+                    request_id: "req_01JFX9K2M8P4Q7R1"
+                    rule_version: "2026.12-ng-v1"
+                    action: "ALLOW"
+                    effective_action: "ALLOW"
+                    score: 8
+                    fraud_probability: 0.08
+                    mode: "enforce"
+                    shadowed: false
+                    reasons: []
+                    latency_ms: 0.42
+                    timestamp: "2026-12-21T10:30:00.00042Z"
+        "400":
+          description: Malformed JSON, trailing data, or unknown field in payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Missing or invalid Bearer token (when MARKOV_API_KEY is configured)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Request body exceeds maximum allowed size (default 1 MiB)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Request failed semantic validation (`req.Validate()`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal evaluation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /healthz:
+    get:
+      tags:
+        - Health
+      operationId: getLiveness
+      summary: Sidecar liveness probe
+      description: Returns 200 OK when the HTTP process is alive. Unauthenticated for Docker/Kubernetes probes.
+      security: []
+      responses:
+        "200":
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /readyz:
+    get:
+      tags:
+        - Health
+      operationId: getReadiness
+      summary: Sidecar readiness and audit sink status
+      description: |
+        Pings backing dependencies (2s timeout). Returns 200 OK when ready to
+        accept traffic, or 503 Service Unavailable if dependencies are degraded.
+      security: []
+      responses:
+        "200":
+          description: Sidecar is ready to evaluate traffic
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadyResponse"
+        "503":
+          description: Backing dependencies unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+      description: Shared secret matching the `MARKOV_API_KEY` environment variable.
+
+  schemas:
+    Action:
+      type: string
+      enum:
+        - ALLOW
+        - STEP_UP
+        - BLOCK
+      description: Risk disposition returned by the engine.
+
+    Mode:
+      type: string
+      enum:
+        - shadow
+        - enforce
+      description: |
+        In `shadow` mode, `action` reflects the evaluated risk while `effective_action`
+        always remains `ALLOW` and `shadowed` is `true`.
+
+    EvaluateRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - route
+        - account_id
+      properties:
+        request_id:
+          type: string
+          description: Optional correlation ID; auto-populated from request context if omitted.
+        tenant_id:
+          type: string
+          description: Multi-tenant anchor for markov-cloud and OEM deployments.
+        timestamp:
+          type: string
+          format: date-time
+          description: RFC 3339 event timestamp.
+        route:
+          type: string
+          description: Application route or endpoint being protected (e.g., `/v1/payouts`).
+        method:
+          type: string
+          description: HTTP method (defaults to the incoming request method if omitted).
+        account_id:
+          type: string
+          description: Raw account or user ID (tokenized via HMAC-SHA256 in memory before persistence).
+        device_hash:
+          type: string
+          description: Client device fingerprint hash.
+        ip_subnet:
+          type: string
+          description: CGNAT-safe `/24` IP subnet.
+        amount_minor:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Transaction amount in minor currency units (kobo, pesewas, cents).
+        currency:
+          type: string
+          pattern: "^[A-Z]{3}$"
+          description: ISO 4217 currency code (e.g., `NGN`, `GHS`, `KES`, `USD`).
+        event_state:
+          type: string
+          description: Lifecycle state of the event for Markov transition tracking.
+        destination_account:
+          type: string
+          description: Counterparty account number (redacted in logs).
+        destination_bank_code:
+          type: string
+          description: Counterparty institution code (e.g., NIP bank code).
+        phone:
+          type: string
+          description: Customer phone number (auto-redacted in logs).
+        email:
+          type: string
+          format: email
+          description: Customer email address (auto-redacted in logs).
+        nin:
+          type: string
+          description: National Identification Number (auto-redacted in logs).
+        bvn:
+          type: string
+          description: Bank Verification Number (auto-redacted in logs).
+        declared_name:
+          type: string
+          description: Customer's declared KYC name (auto-redacted in logs).
+        account_name:
+          type: string
+          description: Bank/counterparty account name for name-mismatch checks (auto-redacted in logs).
+        media_hash:
+          type: string
+          description: SHA-256 hash of verification selfie or media.
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+          description: Optional string key-value attributes for custom YAML rules.
+
+    Signal:
+      type: object
+      additionalProperties: true
+      description: Individual risk signal emitted by the rule engine or mathcore.
+
+    Decision:
+      type: object
+      required:
+        - request_id
+        - rule_version
+        - action
+        - effective_action
+        - score
+        - fraud_probability
+        - mode
+        - shadowed
+        - reasons
+        - latency_ms
+        - timestamp
+      properties:
+        request_id:
+          type: string
+        tenant_id:
+          type: string
+        rule_version:
+          type: string
+          description: Active policy version/hash for CBN audit replay.
+        action:
+          $ref: "#/components/schemas/Action"
+        effective_action:
+          $ref: "#/components/schemas/Action"
+        score:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Scaled risk score from 0 (safe) to 100 (critical).
+        fraud_probability:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+          description: Calibrated Bayesian fraud probability.
+        mode:
+          $ref: "#/components/schemas/Mode"
+        shadowed:
+          type: boolean
+          description: True when evaluated in `shadow` mode.
+        reasons:
+          type: array
+          items:
+            type: string
+          description: Triggered rule codes (e.g., `NG_KYC_NAME_MISMATCH`, `NG_MULE_FAN_IN`).
+        signals:
+          type: array
+          items:
+            $ref: "#/components/schemas/Signal"
+        latency_ms:
+          type: number
+          format: double
+          minimum: 0
+          description: End-to-end sidecar evaluation time in milliseconds.
+        timestamp:
+          type: string
+          format: date-time
+          description: RFC 3339 decision timestamp.
+
+    HealthResponse:
+      type: object
+      required:
+        - status
+        - mode
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+        mode:
+          $ref: "#/components/schemas/Mode"
+        rule_version:
+          type: string
+          description: Active ruleset version (present when RuleMetaFn is configured).
+        rule_checksum:
+          type: string
+          maxLength: 12
+          description: Truncated 12-character ruleset checksum.
+
+    ReadyResponse:
+      type: object
+      required:
+        - status
+        - dropped_audits
+      properties:
+        status:
+          type: string
+          enum:
+            - ready
+        dropped_audits:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Count of audit envelopes dropped due to backpressure since startup.
+
+    ErrorResponse:
+      type: object
+      required:
+        - code
+        - error
+      properties:
+        code:
+          type: string
+          description: Machine-readable error code (e.g., `invalid_json`, `validation_error`, `payload_too_large`, `not_ready`).
+        error:
+          type: string
+          description: Human-readable error message.

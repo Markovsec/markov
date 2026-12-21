@@ -1,0 +1,57 @@
+version: "2026.12-ecommerce-v1"
+description: "E-commerce & marketplace fraud pack (Card Testing, Promo Abuse, Refund Loops)"
+
+thresholds:
+  step_up: 35
+  block: 70
+
+rules:
+  - id: ECOM_CARD_TESTING_VELOCITY
+    event_states: ["checkout.attempt"]
+    description: "Rapid small-amount checkout attempts from one device testing stolen card lists"
+    signal: device_event_velocity
+    params:
+      window: "10m"
+      max_events: 6
+    weight: 75
+    action: BLOCK
+
+  - id: ECOM_PROMO_DEVICE_FARM
+    event_states: ["promo.redeemed"]
+    description: "Same device redeeming first-time/welcome promo codes across multiple accounts"
+    signal: device_account_velocity
+    params:
+      window: "168h" # 7 days
+      max_accounts: 1
+    weight: 60
+    action: BLOCK
+
+  - id: ECOM_REFUND_LOOP_ABUSE
+    event_states: ["order.refund_requested"]
+    description: "Repeated order-to-refund transitions within a short window (serial wardrobing / INR abuse)"
+    signal: state_transition_sequence
+    params:
+      sequence: ["order.placed", "order.refund_requested"]
+      max_elapsed: "48h"
+      min_occurrences: 3
+    weight: 50
+    action: STEP_UP
+
+  - id: ECOM_HIGH_VALUE_FIRST_ORDER
+    event_states: ["checkout.attempt"]
+    description: "Unusually large first-ever order on a newly created account"
+    signal: amount_minor_above
+    params:
+      min_amount_minor: 50000000 # Adjust to merchant currency minor units
+      only_first_order: true
+    weight: 40
+    action: STEP_UP
+
+  - id: ECOM_ORDER_AMOUNT_SPIKE
+    event_states: ["checkout.attempt"]
+    description: "Checkout basket value exceeds account EWMA baseline by 4x"
+    signal: amount_ewma_zscore
+    params:
+      multiplier: 4.0
+    weight: 45
+    action: STEP_UP
