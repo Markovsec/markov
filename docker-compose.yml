@@ -1,0 +1,32 @@
+﻿services:
+  markov:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: markovsec/markov:v0.1
+    container_name: markov-sidecar
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      MARKOV_ADDR: ":8080"
+      MARKOV_MODE: "${MARKOV_MODE:-enforce}"
+      MARKOV_SALT: "${MARKOV_SALT:?MARKOV_SALT must be set (>=32 chars)}"
+      MARKOV_API_KEY: "${MARKOV_API_KEY:-}"
+      MARKOV_AUDIT_PATH: "/var/log/markov/audit.jsonl"
+    volumes:
+      - markov_audit:/var/log/markov
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+
+volumes:
+  markov_audit:
+    driver: local

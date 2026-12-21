@@ -1,0 +1,45 @@
+# Compiled Go binaries & build artifacts
+/markov
+markov.exe
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/bin/
+/dist/
+
+# Go test, coverage & profiling outputs
+*.test
+*.out
+coverage.*
+*.prof
+*.pprof
+
+# Environment & secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+gitfile.md
+
+
+# Local CBN audit logs & rotated segments
+*.jsonl
+*.jsonl.*
+local_audit.jsonl
+/audit_logs/
+/logs/
+*.html
+markov_report.html
+
+# IDE & editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+desktop.ini

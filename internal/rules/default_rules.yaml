@@ -1,0 +1,121 @@
+version: "2026.12-ng-v1"
+thresholds:
+  review: 45
+  block: 75
+
+rules:
+  - id: "NG_THREAT_FEED_HIT"
+    name: "Confirmed Consortium Threat Feed Match"
+    enabled: true
+    family: "identity"
+    field: "threat_feed_hit"
+    operator: "eq"
+    threshold: 1
+    log_odds_delta: 4.0
+    hard_block: true
+    description: "Entity matched active fraud consortium threat feed."
+
+  - id: "NG_KYC_NAME_MISMATCH"
+    name: "KYC / BVN / NIN Phonetic Name Mismatch"
+    enabled: true
+    family: "identity"
+    field: "name_similarity"
+    operator: "lt"
+    threshold: 0.78
+    log_odds_delta: 2.8
+    hard_block: false
+    event_types: ["KYC_STEP", "SIGNUP", "CASHOUT"]
+    description: "Submitted name diverges significantly from verified identity record."
+
+  - id: "NG_MULE_SINK_FANIN"
+    name: "Mule Sink Destination Account Fan-In"
+    enabled: true
+    family: "velocity"
+    field: "dest_account_senders_1h"
+    operator: "gte"
+    threshold: 5
+    log_odds_delta: 3.0
+    hard_block: false
+    event_types: ["CASHOUT", "TRANSFER"]
+    description: "Destination NUBAN received transfers from 5+ distinct senders within 1 hour."
+
+  - id: "NG_PHONE_VELOCITY_BURST"
+    name: "Phone Number 1-Minute Velocity Burst"
+    enabled: true
+    family: "velocity"
+    field: "phone_velocity_1m"
+    operator: "gte"
+    threshold: 6
+    log_odds_delta: 2.2
+    hard_block: false
+    description: "Abnormal request burst from a single normalized Nigerian phone number."
+
+  - id: "NG_EWMA_AMOUNT_SPIKE"
+    name: "Log-EWMA Transaction Amount Outlier"
+    enabled: true
+    family: "velocity"
+    field: "ewma_zscore"
+    operator: "gte"
+    threshold: 3.0
+    log_odds_delta: 2.4
+    hard_block: false
+    event_types: ["CASHOUT", "TRANSFER"]
+    description: "Transaction amount exceeds account rolling log-normal baseline by >= 3 sigma."
+
+  - id: "NG_DEVICE_MULTI_ACCOUNT"
+    name: "Device Farm Multi-Account Reuse (24h)"
+    enabled: true
+    family: "device_network"
+    field: "device_accounts_24h"
+    operator: "gte"
+    threshold: 4
+    log_odds_delta: 2.3
+    hard_block: false
+    description: "Single device fingerprint accessed 4+ distinct accounts within 24 hours."
+
+  - id: "NG_CGNAT_SUBNET_SPIKE"
+    name: "CGNAT /24 Subnet Distinct-Entity Spike (10m)"
+    enabled: true
+    family: "device_network"
+    field: "subnet_entities_10m"
+    operator: "gte"
+    threshold: 100
+    log_odds_delta: 1.2
+    hard_block: false
+    description: "Elevated unique account concentration on a single /24 IP subnet."
+
+  - id: "NG_BOT_EMAIL_ENTROPY"
+    name: "High-Entropy Synthetic Email Handle"
+    enabled: true
+    family: "device_network"
+    field: "email_entropy"
+    operator: "gte"
+    threshold: 3.65
+    log_odds_delta: 1.4
+    hard_block: false
+    event_types: ["SIGNUP", "KYC_STEP"]
+    description: "Email local-part Shannon entropy indicates auto-generated synthetic handle."
+
+  - id: "NG_RAPID_DEPOSIT_CASHOUT"
+    name: "Rapid Deposit-to-Cashout Mule Hop"
+    enabled: true
+    family: "sequence"
+    field: "markov_rapid_hop"
+    operator: "eq"
+    threshold: 1
+    log_odds_delta: 2.1
+    hard_block: false
+    event_types: ["CASHOUT", "TRANSFER"]
+    description: "Immediate cashout attempted within rapid-hop window after deposit."
+
+  - id: "NG_SLEEPER_ACCOUNT_CASHOUT"
+    name: "Dormant Sleeper Account Cashout"
+    enabled: true
+    family: "sequence"
+    field: "is_dormant_cashout"
+    operator: "eq"
+    threshold: 1
+    log_odds_delta: 2.5
+    hard_block: false
+    event_types: ["CASHOUT", "TRANSFER"]
+    description: "Cashout attempted on an account inactive beyond the dormancy window."
