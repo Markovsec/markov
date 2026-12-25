@@ -69,7 +69,7 @@ jobs:
           node-version: "22"
 
       - name: Lint OpenAPI spec
-        run: npx --yes @redocly/cli@latest lint internal/api/openapi.yaml --fail-severity error
+        run: npx --yes @redocly/cli@latest lint internal/api/openapi.yaml 
 
   docker:
     name: Build & Smoke-Test Distroless Image
