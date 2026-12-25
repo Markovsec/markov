@@ -1,32 +1,131 @@
-﻿services:
+name: markov
+
+services:
   markov:
     build:
       context: .
       dockerfile: Dockerfile
-    image: markovsec/markov:v0.1
+    image: markovsec/markov:local
     container_name: markov-sidecar
     restart: unless-stopped
+
+    # Bind to loopback only (sidecar pattern — never expose directly to the public internet)
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${MARKOV_PORT:-8080}:8080"
+
+    # Load MARKOV_API_KEY, MARKOV_SALT, UPSTREAM_URL, REDIS_URL, DATABASE_URL, etc. from .env
+    env_file:
+      - path: .env
+        required: false
+
+    # Override container-specific paths so .env stays usable for local Windows dev
     environment:
       MARKOV_ADDR: ":8080"
-      MARKOV_MODE: "${MARKOV_MODE:-enforce}"
-      MARKOV_SALT: "${MARKOV_SALT:?MARKOV_SALT must be set (>=32 chars)}"
-      MARKOV_API_KEY: "${MARKOV_API_KEY:-}"
+      MARKOV_CONFIG_PATH: "/etc/markov/markov.yaml"
       MARKOV_AUDIT_PATH: "/var/log/markov/audit.jsonl"
+      MARKOV_AUDIT_SYNC: "${MARKOV_AUDIT_SYNC:-false}"
+      MARKOV_MANIFEST_CACHE_SECONDS: "${MARKOV_MANIFEST_CACHE_SECONDS:-30}"
+
+      # Optional: zero-code reverse proxy mode
+      UPSTREAM_URL: "${UPSTREAM_URL:-}"
+      MARKOV_EVAL_TIMEOUT_MS: "${MARKOV_EVAL_TIMEOUT_MS:-25}"
+      MARKOV_PROXY_PRESERVE_HOST: "${MARKOV_PROXY_PRESERVE_HOST:-false}"
+
+      # Optional: stateful backends (set when using --profile stateful or external instances)
+      REDIS_URL: "${REDIS_URL:-}"
+      MARKOV_REDIS_TIMEOUT_MS: "${MARKOV_REDIS_TIMEOUT_MS:-15}"
+      MARKOV_REDIS_FAIL_OPEN: "${MARKOV_REDIS_FAIL_OPEN:-true}"
+      DATABASE_URL: "${DATABASE_URL:-}"
+
+    # Persistent volume for tamper-evident JSONL audit logs + read-only route config for SIGHUP hot-reload
     volumes:
       - markov_audit:/var/log/markov
+      - ./configs/markov.yaml:/etc/markov/markov.yaml:ro
+
+    # Security hardening (matches distroless nonroot UID/GID 65532)
+    user: "65532:65532"
     read_only: true
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
+
+    # Resource bounds (Go sidecar idles at ~15-25 MB RAM)
     deploy:
       resources:
         limits:
           cpus: "1.0"
           memory: 256M
 
+    # Prevent stdout JSON logs from filling host disk
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+    # Distroless has no curl/wget/sh; uses the built-in CLI probe against /readyz
+    healthcheck:
+      test: ["CMD", "/app/markov", "healthcheck", "-url", "http://127.0.0.1:8080/readyz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: markov-redis
+    profiles: ["stateful", "redis"]
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - "256mb"
+      - --maxmemory-policy
+      - "allkeys-lru"
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 2s
+      retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: markov-postgres
+    profiles: ["stateful", "postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-markov}"
+      POSTGRES_USER: "${POSTGRES_USER:-markov}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-markov_dev_pass}"
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - markov_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-markov} -d ${POSTGRES_DB:-markov}"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   markov_audit:
+    driver: local
+  markov_pgdata:
     driver: local

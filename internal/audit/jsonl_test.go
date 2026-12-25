@@ -199,9 +199,6 @@ func BenchmarkJSONLSink_Write_Parallel(b *testing.B) {
 	})
 }
 
-
-
-
 func TestJSONLSink_RestartContinuity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "restart_audit.jsonl")
 

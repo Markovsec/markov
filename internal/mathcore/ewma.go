@@ -34,8 +34,6 @@ func DefaultEWMAConfig() EWMAConfig {
 	}
 }
 
-
-
 // sanitizeEWMAConfig validates and sanitizes an EWMAConfig struct, ensuring that all parameters are within reasonable bounds. It checks for NaN or infinite values, as well as invalid ranges for Alpha, MinSamples, PriorLogMean, PriorLogStdDev, and MinStdDev. If any parameter is found to be invalid, it is replaced with the corresponding default value from DefaultEWMAConfig. This function helps maintain the integrity of the EWMA calculations by preventing misconfigurations that could lead to incorrect Z-score computations or runtime errors.
 // It is used internally by the EvaluateAndUpdateEWMA function to ensure that the EWMAConfig passed to it is valid and safe for use in the rolling baseline calculations.
 // The function returns a sanitized EWMAConfig struct that can be safely used for Z-score calculations and baseline updates.

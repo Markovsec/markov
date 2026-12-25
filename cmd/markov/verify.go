@@ -48,12 +48,11 @@ func runVerify(ctx context.Context, args []string, out io.Writer) error {
 	return runVerifyIO(ctx, args, os.Stdin, out)
 }
 
-
 // runVerifyIO is the internal implementation of runVerify, allowing for custom input and output streams.
 // It reads the audit log from the provided reader, verifies each entry, and writes the verification report to the provided writer.
 // The function supports command-line flags for specifying the audit log file, starting sequence number, genesis hash, and output format (JSON or human-readable).
 // It returns an error if any issues are encountered during verification, including malformed entries, sequence gaps, or hash mismatches.
-// The function is designed to be flexible and reusable, enabling testing and integration with other components of the Markov system.	
+// The function is designed to be flexible and reusable, enabling testing and integration with other components of the Markov system.
 // It is used by the runVerify function to provide a consistent interface for verifying audit logs, regardless of the input source or output destination.
 
 func runVerifyIO(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
@@ -194,7 +193,6 @@ func failReport(r verifyReport, line uint64, code, msg string) verifyReport {
 	r.Error = msg
 	return r
 }
-
 
 // isValidSHA256Hex checks if the provided string is a valid SHA-256 hash in hexadecimal format (64 characters).
 // It returns true if the string is valid, false otherwise.

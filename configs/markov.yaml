@@ -1,0 +1,57 @@
+schema_version: "2.0"
+
+server:
+  mode: shadow
+
+privacy:
+  ip_truncate_cidr: 24
+  ipv6_truncate_cidr: 48
+  trusted_proxies:
+    - "10.0.0.0/8"
+    - "172.16.0.0/12"
+
+route_defaults:
+  on_block_status: 403
+  on_step_up_status: 428
+  max_body_bytes: 65536
+  middleware_timeout_ms: 150
+
+routes:
+  - id: "otp_send"
+    match: "POST /api/v1/otp/send"
+    event_state: "otp.requested"
+    est_cost_minor: 630
+    currency: "NGN"
+    on_block_status: 429
+    tags: ["front_door", "spend_firewall"]
+    fields:
+      phone: "body.phone"
+      account_id: "body.user_id"
+      device_hash: "headers.x-device-id"
+
+  - id: "kyc_verify"
+    match: "POST /api/v1/kyc/verify"
+    event_state: "kyc.pre_check"
+    est_cost_minor: 17500
+    currency: "NGN"
+    tags: ["front_door", "spend_firewall"]
+    fields:
+      nin: "body.nin"
+      bvn: "body.bvn"
+      account_id: "headers.x-user-id"
+      device_hash: "headers.x-device-id"
+
+  - id: "payout_withdraw"
+    match: "POST /api/v1/withdrawals"
+    event_state: "payment.payout"
+    currency: "NGN"
+    tags: ["vault", "payout"]
+    fields:
+      account_id: "headers.x-user-id"
+      amount_minor: "body.amount_kobo"
+      currency: "body.currency"
+      destination_account: "body.account_number"
+      destination_bank_code: "body.bank_code"
+      declared_name: "body.kyc_name"
+      account_name: "body.bank_account_name"
+      device_hash: "headers.x-device-id"

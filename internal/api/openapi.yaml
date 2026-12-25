@@ -1,14 +1,14 @@
 openapi: 3.1.0
 info:
   title: Markov Fraud & Risk Evaluation Sidecar API
-  version: 0.1.0
-  summary: Instant, zero-PII fraud risk sidecar for Nigerian payment, e-commerce, insurance and digital rails.
+  version: 0.2.0
+  summary: Instant, zero-PII fraud risk sidecar for payment, e-commerce, insurance, and digital rails.
   description: |
-    Markov runs as a loopback-only sidecar (`127.0.0.1:8080`) beside your payment,
-    wallet, or lending backend. It evaluates transactions against the embedded
-    Nigeria Pack (`2026.12-ng-v1`) or custom YAML rules, tokenizes PII in-memory
-    via HMAC-SHA256, and appends tamper-evident SHA-256 hash-chained records to a
-    local JSONL audit log.
+    Markov runs as a loopback-only sidecar (`127.0.0.1:8080`) or zero-code reverse proxy
+    beside your application backend. It evaluates requests against compiled `markov.yaml`
+    routes and the embedded Nigeria Pack (`2026.12-ng-v1`), tracks sliding-window velocity
+    in Memory or Redis 7+ (15ms fail-open), tokenizes PII in-memory via HMAC-SHA256, and
+    persists tamper-evident SHA-256 hash-chained records to JSONL or PostgreSQL 16.
   contact:
     name: Markov Security
     url: https://github.com/Markovsec/markov
@@ -18,26 +18,88 @@ servers:
     description: Local loopback sidecar (default)
 
 tags:
+  - name: Routes
+    description: Compiled route manifest and ETag sync for SDK middleware
   - name: Evaluation
-    description: Real-time transaction risk scoring
+    description: Real-time transaction and request risk scoring
   - name: Health
-    description: Sidecar liveness and readiness probes
+    description: Sidecar liveness and backend readiness probes
 
 paths:
+  /v1/routes/manifest:
+    get:
+      tags:
+        - Routes
+      operationId: getRoutesManifest
+      summary: Fetch compiled route manifest
+      description: |
+        Returns the active, deterministically sorted route table and field extraction
+        mappings compiled from `markov.yaml`. SDK middleware should cache the response
+        and send `If-None-Match` with the returned `ETag` to poll cheaply for `SIGHUP`
+        hot-reloads.
+      security:
+        - markovKeyHeader: []
+        - bearerAuth: []
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          description: Previously received quoted ETag (e.g., `"a1b2c3d4e5f60718"`).
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Active compiled route manifest
+          headers:
+            ETag:
+              description: Quoted 16-character hex SHA-256 checksum of the compiled manifest.
+              schema:
+                type: string
+            Cache-Control:
+              description: Cache directive configured by `MARKOV_MANIFEST_CACHE_SECONDS`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Manifest"
+        "304":
+          description: Manifest unchanged since the provided `If-None-Match` ETag
+        "401":
+          description: Missing or invalid API key (`X-Markov-Key` or Bearer token)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "405":
+          description: Method not allowed (only `GET` and `HEAD` are supported)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /v1/evaluate:
     post:
       tags:
         - Evaluation
       operationId: evaluateTransaction
-      summary: Evaluate a transaction for fraud and compliance risk
+      summary: Evaluate a request or transaction for fraud and compliance risk
       description: |
-        Scores a payout, transfer, or disbursement payload in real time.
-        Strict JSON decoding is enforced (`DisallowUnknownFields`): unknown fields
-        are rejected with `400 Bad Request`. Always branch your application logic
-        on `effective_action` rather than `action` so `shadow` mode can run safely
-        in production without blocking users.
+        Scores a payout, transfer, onboarding, or guarded API payload in real time.
+        Always branch your application logic on `effective_action` rather than `action`
+        so `shadow` mode can run safely in production without blocking users.
+        Middleware clients should enforce a strict timeout (default 25ms) and fail open
+        (`ALLOW`) on timeout or 5xx responses.
       security:
+        - markovKeyHeader: []
         - bearerAuth: []
+      parameters:
+        - name: X-Request-Id
+          in: header
+          required: false
+          description: Optional correlation ID used if `request_id` is omitted in the body.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -50,11 +112,14 @@ paths:
                 value:
                   request_id: "req_01JFX9K2M8P4Q7R1"
                   timestamp: "2026-12-21T10:30:00Z"
+                  route_id: "payment.payout"
                   route: "/v1/payouts"
                   method: "POST"
+                  event_state: "payout.initiate"
                   account_id: "acct_0123456789"
                   ip_subnet: "102.89.32.0/24"
                   amount_minor: 25000000
+                  est_cost_minor: 5000
                   currency: "NGN"
                   destination_account: "0123456789"
                   destination_bank_code: "058"
@@ -73,7 +138,7 @@ paths:
                   summary: Low-risk ALLOW decision
                   value:
                     request_id: "req_01JFX9K2M8P4Q7R1"
-                    rule_version: "2026.12-ng-v1"
+                    rule_version: "v0.2.0"
                     action: "ALLOW"
                     effective_action: "ALLOW"
                     score: 8
@@ -84,25 +149,31 @@ paths:
                     latency_ms: 0.42
                     timestamp: "2026-12-21T10:30:00.00042Z"
         "400":
-          description: Malformed JSON, trailing data, or unknown field in payload
+          description: Malformed JSON, trailing data, or invalid payload
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "401":
-          description: Missing or invalid Bearer token (when MARKOV_API_KEY is configured)
+          description: Missing or invalid API key (`X-Markov-Key` or Bearer token)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "405":
+          description: Method not allowed (only `POST` is supported)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "413":
-          description: Request body exceeds maximum allowed size (default 1 MiB)
+          description: Request body exceeds maximum allowed size
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
-          description: Request failed semantic validation (`req.Validate()`)
+          description: Request failed semantic validation
           content:
             application/json:
               schema:
@@ -135,32 +206,43 @@ paths:
       tags:
         - Health
       operationId: getReadiness
-      summary: Sidecar readiness and audit sink status
+      summary: Sidecar readiness and backend health status
       description: |
-        Pings backing dependencies (2s timeout). Returns 200 OK when ready to
-        accept traffic, or 503 Service Unavailable if dependencies are degraded.
+        Pings the active StateStore (Memory/Redis) and AuditSink (JSONL/PostgreSQL)
+        with a 500ms timeout. Returns 200 OK with live backend stats when ready, or
+        503 Service Unavailable if shutting down or any dependency is degraded.
       security: []
       responses:
         "200":
-          description: Sidecar is ready to evaluate traffic
+          description: Sidecar and backends are ready to evaluate traffic
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ReadyResponse"
         "503":
-          description: Backing dependencies unavailable
+          description: Sidecar is shutting down or a backing dependency is unavailable
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/ReadyResponse"
 
 components:
   securitySchemes:
+    markovKeyHeader:
+      type: apiKey
+      in: header
+      name: X-Markov-Key
+      description: Shared secret matching `MARKOV_API_KEY` (verified via constant-time SHA-256).
+    # bearerAuth:
+    #   type: http
+    #   scheme: bearer
+    #   bearerFormat: opaque
+    #   description: Shared secret matching `MARKOV_API_KEY` passed as `Authorization: Bearer <key>`.
     bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: opaque
-      description: Shared secret matching the `MARKOV_API_KEY` environment variable.
+      description: "Shared secret matching MARKOV_API_KEY passed as Authorization: Bearer <key>."
 
   schemas:
     Action:
@@ -180,19 +262,121 @@ components:
         In `shadow` mode, `action` reflects the evaluated risk while `effective_action`
         always remains `ALLOW` and `shadowed` is `true`.
 
+    Manifest:
+      type: object
+      required:
+        - schema_version
+        - mode
+        - checksum
+        - generated_at
+        - route_count
+        - default_timeout_ms
+        - default_max_body_bytes
+        - routes
+      properties:
+        schema_version:
+          type: string
+          examples: ["2026-01"]
+        mode:
+          $ref: "#/components/schemas/Mode"
+        checksum:
+          type: string
+          minLength: 16
+          maxLength: 16
+          description: Deterministic 16-char hex SHA-256 checksum used as the HTTP ETag.
+        generated_at:
+          type: string
+          format: date-time
+        route_count:
+          type: integer
+          minimum: 0
+        default_timeout_ms:
+          type: integer
+          minimum: 1
+          maximum: 5000
+        default_max_body_bytes:
+          type: integer
+          minimum: 1
+        routes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManifestRoute"
+
+    ManifestRoute:
+      type: object
+      required:
+        - id
+        - method
+        - path
+        - event_state
+        - mode
+        - on_block_status
+        - on_step_up_status
+        - max_body_bytes
+      properties:
+        id:
+          type: string
+        method:
+          type: string
+          enum:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+        path:
+          type: string
+          description: Normalized path pattern supporting `:param` or `{param}` segments.
+        event_state:
+          type: string
+        mode:
+          $ref: "#/components/schemas/Mode"
+        est_cost_minor:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Estimated vendor/fraud cost per request in minor currency units (e.g., kobo).
+        currency:
+          type: string
+          pattern: "^[A-Z]{3}$"
+          description: ISO 4217 3-letter currency code (required when `est_cost_minor > 0`).
+        on_block_status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        on_step_up_status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        max_body_bytes:
+          type: integer
+          minimum: 1
+        required_fields:
+          type: array
+          items:
+            type: string
+        tags:
+          type: array
+          items:
+            type: string
+        fields:
+          type: object
+          additionalProperties:
+            type: string
+          description: Map of target Markov field name to `<source>.<path>` extraction expression.
+
     EvaluateRequest:
       type: object
-      additionalProperties: false
-      required:
-        - route
-        - account_id
       properties:
         request_id:
           type: string
-          description: Optional correlation ID; auto-populated from request context if omitted.
+          description: Optional correlation ID; auto-populated from `X-Request-Id` or generated if omitted.
+        route_id:
+          type: string
+          description: Compiled route ID from `GET /v1/routes/manifest` (e.g., `auth.otp_send`, `payment.payout`).
         tenant_id:
           type: string
-          description: Multi-tenant anchor for markov-cloud and OEM deployments.
+          description: Multi-tenant anchor for multi-tenant and OEM deployments.
         timestamp:
           type: string
           format: date-time
@@ -206,17 +390,25 @@ components:
         account_id:
           type: string
           description: Raw account or user ID (tokenized via HMAC-SHA256 in memory before persistence).
+        device_id:
+          type: string
+          description: Client device identifier extracted by middleware or reverse proxy.
         device_hash:
           type: string
           description: Client device fingerprint hash.
         ip_subnet:
           type: string
-          description: CGNAT-safe `/24` IP subnet.
+          description: CGNAT-safe truncated IP subnet (`/24` IPv4 or `/48` IPv6).
         amount_minor:
           type: integer
           format: int64
           minimum: 0
           description: Transaction amount in minor currency units (kobo, pesewas, cents).
+        est_cost_minor:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Estimated vendor or fraud cost per request in minor currency units for spend-saved reporting.
         currency:
           type: string
           pattern: "^[A-Z]{3}$"
@@ -224,6 +416,9 @@ components:
         event_state:
           type: string
           description: Lifecycle state of the event for Markov transition tracking.
+        idempotency_key:
+          type: string
+          description: Request idempotency key for duplicate/replay detection.
         destination_account:
           type: string
           description: Counterparty account number (redacted in logs).
@@ -266,17 +461,10 @@ components:
     Decision:
       type: object
       required:
-        - request_id
         - rule_version
         - action
         - effective_action
         - score
-        - fraud_probability
-        - mode
-        - shadowed
-        - reasons
-        - latency_ms
-        - timestamp
       properties:
         request_id:
           type: string
@@ -284,7 +472,7 @@ components:
           type: string
         rule_version:
           type: string
-          description: Active policy version/hash for CBN audit replay.
+          description: Active policy version/hash for audit replay.
         action:
           $ref: "#/components/schemas/Action"
         effective_action:
@@ -309,7 +497,7 @@ components:
           type: array
           items:
             type: string
-          description: Triggered rule codes (e.g., `NG_KYC_NAME_MISMATCH`, `NG_MULE_FAN_IN`).
+          description: Triggered rule codes (e.g., `velocity_exceeded`, `NG_KYC_NAME_MISMATCH`).
         signals:
           type: array
           items:
@@ -328,7 +516,6 @@ components:
       type: object
       required:
         - status
-        - mode
       properties:
         status:
           type: string
@@ -338,27 +525,40 @@ components:
           $ref: "#/components/schemas/Mode"
         rule_version:
           type: string
-          description: Active ruleset version (present when RuleMetaFn is configured).
+          description: Active ruleset version.
         rule_checksum:
           type: string
-          maxLength: 12
-          description: Truncated 12-character ruleset checksum.
+          maxLength: 16
+          description: Truncated ruleset checksum.
 
     ReadyResponse:
       type: object
       required:
-        - status
-        - dropped_audits
+        - ready
       properties:
+        ready:
+          type: boolean
+          description: True when all backing dependencies passed Ping and the server is not shutting down.
         status:
           type: string
-          enum:
-            - ready
-        dropped_audits:
-          type: integer
-          format: int64
-          minimum: 0
-          description: Count of audit envelopes dropped due to backpressure since startup.
+          description: Present during graceful shutdown (e.g., `shutting_down`).
+        checks:
+          type: object
+          additionalProperties:
+            type: string
+          description: Per-dependency health status (`state`, `audit`).
+        state:
+          type: object
+          additionalProperties: true
+          description: Live metrics from the active StateStore (`memory` or `redis`).
+        audit:
+          type: object
+          additionalProperties: true
+          description: Live metrics from the active AuditSink (`jsonl` or `postgres`), including dropped counts.
+        proxy:
+          type: object
+          additionalProperties: true
+          description: Live metrics from the reverse proxy handler (present when `UPSTREAM_URL` is configured).
 
     ErrorResponse:
       type: object
@@ -368,7 +568,7 @@ components:
       properties:
         code:
           type: string
-          description: Machine-readable error code (e.g., `invalid_json`, `validation_error`, `payload_too_large`, `not_ready`).
+          description: Machine-readable error code (e.g., `bad_request`, `unauthorized`, `method_not_allowed`, `internal_error`).
         error:
           type: string
           description: Human-readable error message.

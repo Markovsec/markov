@@ -64,3 +64,24 @@ rules:
       max_elapsed: "5m"
     weight: 65
     action: STEP_UP
+
+
+    - id: CORE_SMS_PUMPING_DEVICE_BURST
+    event_states: ["otp.requested"]
+    description: "Blocks a single device from triggering repeated SMS OTPs across multiple phone numbers"
+    signal: device_event_velocity
+    params:
+      window: "10m"
+      max_events: 4
+    weight: 75
+    action: BLOCK
+
+  - id: CORE_SMS_RESEND_FLOOD
+    event_states: ["otp.requested"]
+    description: "Stops rapid OTP resend loops targeting the same phone number"
+    signal: phone_event_velocity
+    params:
+      window: "5m"
+      max_events: 3
+    weight: 60
+    action: BLOCK

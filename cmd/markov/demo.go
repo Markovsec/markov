@@ -213,7 +213,6 @@ func runDemo(ctx context.Context, args []string, out io.Writer) error {
 	return nil
 }
 
-
 // parseDemoMode parses the -mode flag for the demo command, returning the corresponding markov.Mode.
 // It returns an error if the input is invalid.
 // Valid inputs are "enforce" and "shadow" (case-insensitive).
@@ -256,9 +255,9 @@ func buildDemoScenarios(base time.Time) []demoStep {
 				AmountMinor:         1500000, // NGN 15,000
 				Currency:            "NGN",
 				Phone:               "08031234567",
-				Email:               "godwin.usman@gmail.com",
-				DeclaredName:        "Usman Godwin",
-				AccountName:         "GODWIN USMAN",
+				Email:               "Abdul.daniel@gmail.com",
+				DeclaredName:        "Abdul Daniel",
+				AccountName:         "Abdul Daniel",
 				DestinationAccount:  "0123456789",
 				DestinationBankCode: "058",
 				DeviceHash:          "dev-iphone-clean-01",

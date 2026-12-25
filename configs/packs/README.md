@@ -69,7 +69,4 @@ Add custom heuristics to any pack using the standard rule schema:
     action: STEP_UP # ALLOW | STEP_UP | BLOCK
 
 Tuning tip: Always roll out new or modified rules in MARKOV_MODE=shadow for 7–14 days, then run markov report to inspect false-positive rates before switching to enforce.
-
-
-
 ```

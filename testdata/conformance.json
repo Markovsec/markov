@@ -1,0 +1,243 @@
+{
+  "schema_version": "2026-01",
+  "description": "Shared conformance test suite for Markov v0.2 middleware SDKs (Express, FastAPI, Django, Laravel).",
+  "manifest": {
+    "schema_version": "2026-01",
+    "mode": "enforce",
+    "default_timeout_ms": 25,
+    "default_max_body_bytes": 65536,
+    "routes": [
+      {
+        "id": "auth.otp_send",
+        "method": "POST",
+        "path": "/v1/auth/otp",
+        "event_state": "otp.request",
+        "mode": "enforce",
+        "est_cost_minor": 400,
+        "currency": "NGN",
+        "on_block_status": 429,
+        "on_step_up_status": 403,
+        "max_body_bytes": 65536,
+       "fields": {
+          "phone": "body.user.phone",
+          "device_hash": "headers.x-device-id"
+        }
+      },
+      {
+        "id": "payment.payout",
+        "method": "POST",
+        "path": "/v1/users/:id/withdraw",
+        "event_state": "payout.initiate",
+        "mode": "enforce",
+        "est_cost_minor": 5000,
+        "currency": "NGN",
+        "on_block_status": 403,
+        "on_step_up_status": 401,
+        "max_body_bytes": 65536,
+        "fields": {
+          "account_id": "params.id",
+          "amount_minor": "body.amount_minor",
+          "idempotency_key": "headers.idempotency-key"
+        }
+      },
+      {
+        "id": "user.self_action",
+        "method": "POST",
+        "path": "/v1/users/me/:action",
+        "event_state": "user.self_action",
+        "mode": "shadow",
+        "est_cost_minor": 0,
+        "currency": "",
+        "on_block_status": 403,
+        "on_step_up_status": 401,
+        "max_body_bytes": 65536,
+        "fields": {
+          "account_id": "query.actor"
+        }
+      },
+      {
+        "id": "user.me_withdraw_static",
+        "method": "POST",
+        "path": "/v1/users/me/withdraw-fast",
+        "event_state": "payout.fast",
+        "mode": "enforce",
+        "est_cost_minor": 5000,
+        "currency": "NGN",
+        "on_block_status": 403,
+        "on_step_up_status": 401,
+        "max_body_bytes": 65536,
+        "fields": {}
+      }
+    ]
+  },
+  "route_matching_cases": [
+    {
+      "name": "exact_static_match",
+      "method": "POST",
+      "raw_path": "/v1/auth/otp",
+      "expected_matched": true,
+      "expected_route_id": "auth.otp_send",
+      "expected_params": {}
+    },
+    {
+      "name": "method_mismatch_does_not_match",
+      "method": "GET",
+      "raw_path": "/v1/auth/otp",
+      "expected_matched": false,
+      "expected_route_id": "",
+      "expected_params": {}
+    },
+    {
+      "name": "path_normalization_strips_query_fragment_and_dot_segments",
+      "method": "POST",
+      "raw_path": "/v1/auth//skip/../otp/?channel=sms#top",
+      "expected_matched": true,
+      "expected_route_id": "auth.otp_send",
+      "expected_params": {}
+    },
+    {
+      "name": "static_route_beats_parameterized_route",
+      "method": "POST",
+      "raw_path": "/v1/users/me/withdraw-fast",
+      "expected_matched": true,
+      "expected_route_id": "user.me_withdraw_static",
+      "expected_params": {}
+    },
+    {
+      "name": "left_to_right_literal_beats_wildcard_on_tie",
+      "method": "POST",
+      "raw_path": "/v1/users/me/withdraw",
+      "expected_matched": true,
+      "expected_route_id": "user.self_action",
+      "expected_params": {
+        "action": "withdraw"
+      }
+    },
+    {
+      "name": "parameterized_route_extracts_id",
+      "method": "POST",
+      "raw_path": "/v1/users/usr_9081/withdraw",
+      "expected_matched": true,
+      "expected_route_id": "payment.payout",
+      "expected_params": {
+        "id": "usr_9081"
+      }
+    },
+    {
+      "name": "unmatched_path_passes_through",
+      "method": "POST",
+      "raw_path": "/v1/public/ping",
+      "expected_matched": false,
+      "expected_route_id": "",
+      "expected_params": {}
+    }
+  ],
+  "extraction_cases": [
+    {
+      "name": "nested_body_and_case_insensitive_header",
+      "route_id": "auth.otp_send",
+      "request": {
+        "headers": {
+          "X-Device-ID": "dev_android_77"
+        },
+        "query": {},
+        "params": {},
+        "body": {
+          "user": {
+            "phone": "+2348012345678"
+          }
+        }
+      },
+     "expected_fields": {
+        "phone": "+2348012345678",
+        "device_hash": "dev_android_77"
+      }
+    },
+    {
+      "name": "params_body_and_idempotency_header",
+      "route_id": "payment.payout",
+      "request": {
+        "headers": {
+          "Idempotency-Key": "idem_2026_001"
+        },
+        "query": {},
+        "params": {
+          "id": "usr_9081"
+        },
+        "body": {
+          "amount_minor": 250000
+        }
+      },
+      "expected_fields": {
+        "account_id": "usr_9081",
+        "amount_minor": 250000,
+        "idempotency_key": "idem_2026_001"
+      }
+    },
+    {
+      "name": "query_param_extraction",
+      "route_id": "user.self_action",
+      "request": {
+        "headers": {},
+        "query": {
+          "actor": "usr_me_01"
+        },
+        "params": {
+          "action": "export"
+        },
+        "body": {}
+      },
+      "expected_fields": {
+        "account_id": "usr_me_01"
+      }
+    }
+  ],
+  "enforcement_cases": [
+    {
+      "name": "enforce_block_returns_route_on_block_status",
+      "route_id": "auth.otp_send",
+      "decision": {
+        "action": "BLOCK",
+        "effective_action": "BLOCK",
+        "score": 85,
+        "rule_version": "v0.2.0",
+        "reasons": ["velocity_exceeded"]
+      },
+      "expected_allow_upstream": false,
+      "expected_http_status": 429
+    },
+    {
+      "name": "enforce_step_up_returns_route_on_step_up_status",
+      "route_id": "payment.payout",
+      "decision": {
+        "action": "STEP_UP",
+        "effective_action": "STEP_UP",
+        "score": 60,
+        "rule_version": "v0.2.0",
+        "reasons": ["new_device"]
+      },
+      "expected_allow_upstream": false,
+      "expected_http_status": 401
+    },
+    {
+      "name": "shadow_mode_allows_upstream_even_when_action_is_block",
+      "route_id": "user.self_action",
+      "decision": {
+        "action": "BLOCK",
+        "effective_action": "ALLOW",
+        "score": 90,
+        "rule_version": "v0.2.0",
+        "reasons": ["velocity_exceeded"]
+      },
+      "expected_allow_upstream": true,
+      "expected_http_status": 200
+    },
+    {
+      "name": "sidecar_timeout_fails_open",
+      "route_id": "payment.payout",
+      "sidecar_error": "timeout",
+      "expected_allow_upstream": true,
+      "expected_http_status": 200
+    }
+  ]
+}

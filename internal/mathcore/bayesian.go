@@ -129,7 +129,6 @@ func (b *BayesianScorer) capFor(fam markov.SignalFamily, fallback float64) float
 	return fallback
 }
 
-
 // clampDelta caps the log-odds delta to the specified cap value, preventing extreme values from skewing the overall score.
 // It returns the clamped delta, which is used in the Bayesian scoring calculation to ensure that no single signal family can dominate the final fraud probability.
 // This function is critical for maintaining the integrity of the scoring process, as it helps to mitigate the risk of false positives caused by correlated signals or outliers in the data.

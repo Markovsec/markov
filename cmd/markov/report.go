@@ -15,33 +15,26 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Markovsec/markov/internal/audit"
+	"github.com/Markovsec/markov/pkg/audit"
 )
-
-type decisionView struct {
-	RuleVersion     string   `json:"rule_version"`
-	Mode            string   `json:"mode"`
-	RequestID 		string   `json:"request_id"`
-	AccountToken    string   `json:"account_token"`
-	Score           int      `json:"score"`
-	Action          string   `json:"action"`
-	EffectiveAction string   `json:"effective_action"`
-	LatencyMs       float64  `json:"latency_ms"`
-	Reasons         []string `json:"reasons"`
-}
-
-type reportEnvelope struct {
-	Seq       uint64       `json:"seq"`
-	WrittenAt time.Time    `json:"written_at"`
-	PrevHash  string       `json:"prev_hash"`
-	EntryHash string       `json:"entry_hash"`
-	Decision  decisionView `json:"decision"`
-}
 
 type ruleStat struct {
 	Code  string
 	Count int
 	Pct   float64
+}
+
+type routeStat struct {
+	RouteID      string
+	Total        int
+	Flagged      int
+	EstCostLabel string
+}
+
+type currencyTotal struct {
+	Currency  string
+	Minor     int64
+	Formatted string
 }
 
 type scoreBucket struct {
@@ -55,11 +48,12 @@ type scoreBucket struct {
 type flaggedEvent struct {
 	Seq             uint64
 	Timestamp       string
-	EventID         string
-	AccountToken    string
+	RouteID         string
+	RequestID       string
 	Score           int
 	Action          string
 	EffectiveAction string
+	EstCost         string
 	Reasons         string
 	EntryHashShort  string
 }
@@ -88,6 +82,9 @@ type reportData struct {
 	P50LatencyMs     float64
 	P95LatencyMs     float64
 	P99LatencyMs     float64
+	SpendSummary     string
+	SpendByCurrency  []currencyTotal
+	RouteStats       []routeStat
 	ScoreBuckets     []scoreBucket
 	TopRules         []ruleStat
 	TotalFlagged     int
@@ -97,7 +94,7 @@ type reportData struct {
 }
 
 // runReport verifies a Markov JSONL audit log and writes a self-contained HTML compliance report.
-// Invoke via: markov report -file ./local_audit.jsonl -out ./markov_report.html [-max-flagged 500]
+// Invoke via: markov report -file ./var/audit/markov.jsonl -out ./markov_report.html [-since 168h] [-max-flagged 500]
 func runReport(_ context.Context, args []string, out io.Writer) error {
 	if out == nil {
 		out = io.Discard
@@ -109,6 +106,7 @@ func runReport(_ context.Context, args []string, out io.Writer) error {
 	inPath := fs.String("file", "", "Path to Markov JSONL audit log (required)")
 	outPath := fs.String("out", "markov_report.html", "Output HTML report path")
 	title := fs.String("title", "Markov Compliance & Risk Audit Report", "Report title")
+	since := fs.Duration("since", 0, "Optional lookback window for metrics (e.g. 168h for 7 days); full chain is always verified")
 	maxFlagged := fs.Int("max-flagged", 500, "Maximum flagged rows rendered in the HTML table")
 
 	if err := fs.Parse(args); err != nil {
@@ -120,12 +118,20 @@ func runReport(_ context.Context, args []string, out io.Writer) error {
 	if *maxFlagged < 1 {
 		return fmt.Errorf("report: -max-flagged must be at least 1")
 	}
+	if *since < 0 {
+		return fmt.Errorf("report: -since must be non-negative")
+	}
 
 	f, err := os.Open(*inPath)
 	if err != nil {
 		return fmt.Errorf("report: open %s: %w", *inPath, err)
 	}
 	defer f.Close()
+
+	var cutoff time.Time
+	if *since > 0 {
+		cutoff = time.Now().UTC().Add(-*since)
+	}
 
 	data := reportData{
 		Title:         *title,
@@ -135,22 +141,31 @@ func runReport(_ context.Context, args []string, out io.Writer) error {
 		MaxFlagged:    *maxFlagged,
 	}
 
+	type routeAcc struct {
+		total    int
+		flagged  int
+		cost     int64
+		currency string
+	}
+
 	var (
-		latencies  []float64
-		ruleCounts = make(map[string]int)
-		modesSeen  = make(map[string]bool)
-		lowRisk    int
-		medRisk    int
-		highRisk   int
-		firstTime  time.Time
-		lastTime   time.Time
-		prevSeq    uint64
-		prevHash   string
-		lineNum    int
+		latencies       []float64
+		ruleCounts      = make(map[string]int)
+		routeMap        = make(map[string]*routeAcc)
+		spendByCurrency = make(map[string]int64)
+		modesSeen       = make(map[string]bool)
+		lowRisk         int
+		medRisk         int
+		highRisk        int
+		firstTime       time.Time
+		lastTime        time.Time
+		expectedSeq     uint64
+		expectedPrev    string
+		lineNum         int
 	)
 
 	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 
 	for scanner.Scan() {
 		raw := strings.TrimSpace(scanner.Text())
@@ -159,16 +174,7 @@ func runReport(_ context.Context, args []string, out io.Writer) error {
 		}
 		lineNum++
 
-		// 1. Constant-time SHA-256 payload verification via internal/audit.
-		if data.ChainVerified {
-			if _, err := audit.VerifyEntry([]byte(raw)); err != nil {
-				data.ChainVerified = false
-				data.ChainError = fmt.Sprintf("line %d: %v", lineNum, err)
-			}
-		}
-
-		// 2. Decode envelope + decision fields for reporting metrics.
-		var env reportEnvelope
+		var env audit.Envelope
 		if err := json.Unmarshal([]byte(raw), &env); err != nil {
 			data.ChainVerified = false
 			if data.ChainError == "" {
@@ -177,27 +183,34 @@ func runReport(_ context.Context, args []string, out io.Writer) error {
 			break
 		}
 
-		// 3. Sequence and prev_hash chain continuity checks.
+		// Verify the full hash chain from line 1 regardless of -since filter.
 		if data.ChainVerified {
 			if lineNum == 1 {
 				data.FirstSeq = env.Seq
-			} else {
-				if env.Seq != prevSeq+1 {
-					data.ChainVerified = false
-					data.ChainError = fmt.Sprintf("sequence gap at line %d: expected seq %d, got %d", lineNum, prevSeq+1, env.Seq)
-				} else if env.PrevHash != prevHash {
-					data.ChainVerified = false
-					data.ChainError = fmt.Sprintf("hash chain break at seq %d: prev_hash mismatch", env.Seq)
+				expectedSeq = env.Seq
+				if env.Seq == 1 {
+					expectedPrev = audit.GenesisHash
+				} else {
+					expectedPrev = env.PrevHash
 				}
 			}
+			if err := audit.VerifyEnvelope(env, expectedSeq, expectedPrev); err != nil {
+				data.ChainVerified = false
+				data.ChainError = fmt.Sprintf("line %d: %v", lineNum, err)
+			}
+			expectedSeq++
+			expectedPrev = env.EntryHash
 		}
 
-		prevSeq = env.Seq
-		prevHash = env.EntryHash
 		data.LastSeq = env.Seq
 		data.HeadHash = env.EntryHash
-		data.TotalEntries++
 
+		// Apply optional lookback window to metrics after chain verification.
+		if !cutoff.IsZero() && !env.WrittenAt.IsZero() && env.WrittenAt.Before(cutoff) {
+			continue
+		}
+
+		data.TotalEntries++
 		if !env.WrittenAt.IsZero() {
 			if firstTime.IsZero() || env.WrittenAt.Before(firstTime) {
 				firstTime = env.WrittenAt
@@ -226,7 +239,15 @@ func runReport(_ context.Context, args []string, out io.Writer) error {
 			lowRisk++
 		}
 
-		action := strings.ToUpper(dec.Action)
+		routeID := fallbackDash(dec.RouteID)
+		ra := routeMap[routeID]
+		if ra == nil {
+			ra = &routeAcc{}
+			routeMap[routeID] = ra
+		}
+		ra.total++
+
+		action := strings.ToUpper(strings.TrimSpace(dec.Action))
 		switch action {
 		case "BLOCK":
 			data.BlockCount++
@@ -244,6 +265,15 @@ func runReport(_ context.Context, args []string, out io.Writer) error {
 
 		if action == "BLOCK" || action == "STEP_UP" {
 			data.TotalFlagged++
+			ra.flagged++
+			if dec.EstCostMinor > 0 && dec.Currency != "" {
+				spendByCurrency[dec.Currency] += dec.EstCostMinor
+				ra.cost += dec.EstCostMinor
+				if ra.currency == "" {
+					ra.currency = dec.Currency
+				}
+			}
+
 			if len(data.FlaggedEvents) < *maxFlagged {
 				shortHash := env.EntryHash
 				if len(shortHash) > 16 {
@@ -256,12 +286,13 @@ func runReport(_ context.Context, args []string, out io.Writer) error {
 				data.FlaggedEvents = append(data.FlaggedEvents, flaggedEvent{
 					Seq:             env.Seq,
 					Timestamp:       ts,
-					EventID:         fallbackDash(dec.EventID),
-					AccountToken:    fallbackDash(dec.AccountToken),
+					RouteID:         routeID,
+					RequestID:       fallbackDash(dec.RequestID),
 					Score:           dec.Score,
 					Action:          action,
 					EffectiveAction: fallbackDash(dec.EffectiveAction),
-					Reasons:         strings.Join(dec.Reasons, ", "),
+					EstCost:         formatMinor(dec.EstCostMinor, dec.Currency),
+					Reasons:         fallbackDash(strings.Join(dec.Reasons, ", ")),
 					EntryHashShort:  shortHash,
 				})
 			} else {
@@ -273,8 +304,11 @@ func runReport(_ context.Context, args []string, out io.Writer) error {
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("report: scan %s: %w", *inPath, err)
 	}
-	if data.TotalEntries == 0 {
+	if lineNum == 0 {
 		return fmt.Errorf("report: audit log %s is empty", *inPath)
+	}
+	if data.TotalEntries == 0 {
+		return fmt.Errorf("report: no entries found within -since=%s window", *since)
 	}
 
 	total := float64(data.TotalEntries)
@@ -293,6 +327,46 @@ func runReport(_ context.Context, args []string, out io.Writer) error {
 	} else {
 		data.PeriodStart, data.PeriodEnd = "-", "-"
 	}
+
+	// Build currency spend totals.
+	for cur, minor := range spendByCurrency {
+		data.SpendByCurrency = append(data.SpendByCurrency, currencyTotal{
+			Currency:  cur,
+			Minor:     minor,
+			Formatted: formatMinor(minor, cur),
+		})
+	}
+	sort.Slice(data.SpendByCurrency, func(i, j int) bool {
+		if data.SpendByCurrency[i].Minor == data.SpendByCurrency[j].Minor {
+			return data.SpendByCurrency[i].Currency < data.SpendByCurrency[j].Currency
+		}
+		return data.SpendByCurrency[i].Minor > data.SpendByCurrency[j].Minor
+	})
+	if len(data.SpendByCurrency) > 0 {
+		parts := make([]string, len(data.SpendByCurrency))
+		for i, c := range data.SpendByCurrency {
+			parts[i] = c.Formatted
+		}
+		data.SpendSummary = strings.Join(parts, " · ")
+	} else {
+		data.SpendSummary = "-"
+	}
+
+	// Build per-route breakdown.
+	for id, acc := range routeMap {
+		data.RouteStats = append(data.RouteStats, routeStat{
+			RouteID:      id,
+			Total:        acc.total,
+			Flagged:      acc.flagged,
+			EstCostLabel: formatMinor(acc.cost, acc.currency),
+		})
+	}
+	sort.Slice(data.RouteStats, func(i, j int) bool {
+		if data.RouteStats[i].Flagged == data.RouteStats[j].Flagged {
+			return data.RouteStats[i].RouteID < data.RouteStats[j].RouteID
+		}
+		return data.RouteStats[i].Flagged > data.RouteStats[j].Flagged
+	})
 
 	data.ScoreBuckets = []scoreBucket{
 		{Label: "Low Risk", Range: "0 – 29", Count: lowRisk, Pct: float64(lowRisk) / total * 100, Class: "bar-ok"},
@@ -323,7 +397,6 @@ func runReport(_ context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("report: parse template: %w", err)
 	}
 
-	// Render fully into memory first so a template error never leaves a truncated file.
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&buf, data); err != nil {
 		return fmt.Errorf("report: render html: %w", err)
@@ -332,12 +405,44 @@ func runReport(_ context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("report: write %s: %w", *outPath, err)
 	}
 
-	fmt.Fprintf(out, "Report generated: %s (%d entries, chain_verified=%v)\n", *outPath, data.TotalEntries, data.ChainVerified)
+	fmt.Fprintf(out, "Report generated: %s (%d entries, flagged=%d, spend=%s, chain_verified=%v)\n",
+		*outPath, data.TotalEntries, data.TotalFlagged, data.SpendSummary, data.ChainVerified)
 
 	if !data.ChainVerified {
 		return fmt.Errorf("report: audit chain verification failed: %s", data.ChainError)
 	}
 	return nil
+}
+
+func formatMinor(minor int64, currency string) string {
+	if minor <= 0 || currency == "" {
+		return "-"
+	}
+	whole := minor / 100
+	frac := minor % 100
+	return fmt.Sprintf("%s %s.%02d", currency, formatWithCommas(whole), frac)
+}
+
+func formatWithCommas(n int64) string {
+	s := fmt.Sprintf("%d", n)
+	if len(s) <= 3 {
+		return s
+	}
+	var b strings.Builder
+	rem := len(s) % 3
+	if rem > 0 {
+		b.WriteString(s[:rem])
+		if len(s) > rem {
+			b.WriteByte(',')
+		}
+	}
+	for i := rem; i < len(s); i += 3 {
+		b.WriteString(s[i : i+3])
+		if i+3 < len(s) {
+			b.WriteByte(',')
+		}
+	}
+	return b.String()
 }
 
 func summarizeModes(m map[string]bool) string {
@@ -419,10 +524,10 @@ const reportHTMLTemplate = `<!DOCTYPE html>
   .proof { padding: 14px 18px; border-radius: 10px; margin-bottom: 20px; background: var(--card); border: 1px solid var(--border); border-left: 4px solid var(--ok); font-size: 0.88rem; }
   .proof.fail { border-left-color: var(--err); background: #fff5f5; }
   .proof code { word-break: break-all; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin-bottom: 20px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 14px; margin-bottom: 20px; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; }
   .card-label { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 600; }
-  .card-val { font-size: 1.65rem; font-weight: 700; margin-top: 4px; }
+  .card-val { font-size: 1.45rem; font-weight: 700; margin-top: 4px; }
   .card-sub { font-size: 0.8rem; color: var(--muted); margin-top: 2px; }
   .split-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--border); margin: 12px 0 6px; }
   .bar-ok { background: var(--ok); }
@@ -516,6 +621,11 @@ const reportHTMLTemplate = `<!DOCTYPE html>
       <div class="card-sub">{{pct .BlockPct}} of volume</div>
     </div>
     <div class="card">
+      <div class="card-label">Est. Spend Flagged</div>
+      <div class="card-val">{{.SpendSummary}}</div>
+      <div class="card-sub">Across {{.TotalFlagged}} flagged events</div>
+    </div>
+    <div class="card">
       <div class="card-label">Latency (p95 / p99)</div>
       <div class="card-val">{{ms .P95LatencyMs}}</div>
       <div class="card-sub">p50 {{ms .P50LatencyMs}} &middot; p99 {{ms .P99LatencyMs}}</div>
@@ -566,9 +676,32 @@ const reportHTMLTemplate = `<!DOCTYPE html>
     </section>
   </div>
 
+  {{if .RouteStats}}
+  <section>
+    <h2>Per-Route Breakdown</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Route ID</th><th>Evaluated</th><th>Flagged</th><th>Est. Spend Flagged</th></tr>
+        </thead>
+        <tbody>
+          {{range .RouteStats}}
+          <tr>
+            <td><code>{{.RouteID}}</code></td>
+            <td>{{.Total}}</td>
+            <td>{{.Flagged}}</td>
+            <td><code>{{.EstCostLabel}}</code></td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {{end}}
+
   <section>
     <h2>
-      <span>Flagged Transactions (STEP_UP &amp; BLOCK)</span>
+      <span>Flagged Events (STEP_UP &amp; BLOCK)</span>
       <span class="meta" id="rowCount">{{len .FlaggedEvents}} shown</span>
     </h2>
     {{if .FlaggedTruncated}}
@@ -577,7 +710,7 @@ const reportHTMLTemplate = `<!DOCTYPE html>
 
     {{if .FlaggedEvents}}
     <div class="controls">
-      <input type="search" id="filterInput" placeholder="Filter by rule code, seq, or hash..." aria-label="Filter flagged transactions">
+      <input type="search" id="filterInput" placeholder="Filter by route, rule code, request ID, or hash..." aria-label="Filter flagged events">
       <button class="pill-btn active" data-action="ALL">All</button>
       <button class="pill-btn" data-action="BLOCK">BLOCK</button>
       <button class="pill-btn" data-action="STEP_UP">STEP_UP</button>
@@ -585,19 +718,21 @@ const reportHTMLTemplate = `<!DOCTYPE html>
     <div class="table-wrap">
       <table id="flaggedTable">
         <thead>
-          <tr><th>Seq</th><th>Timestamp</th><th>Score</th><th>Action</th><th>Effective</th><th>Triggered Reasons</th><th>Entry Hash</th></tr>
+          <tr><th>Seq</th><th>Timestamp</th><th>Route</th><th>Score</th><th>Action</th><th>Effective</th><th>Est. Cost</th><th>Reasons</th><th>Hash</th></tr>
         </thead>
         <tbody>
           {{range .FlaggedEvents}}
           <tr data-action="{{.Action}}">
             <td>{{.Seq}}</td>
             <td><code>{{.Timestamp}}</code></td>
+            <td><code>{{.RouteID}}</code></td>
             <td><strong>{{.Score}}</strong></td>
             <td>
               {{if eq .Action "BLOCK"}}<span class="badge badge-err">BLOCK</span>
               {{else}}<span class="badge badge-warn">STEP_UP</span>{{end}}
             </td>
             <td><code>{{.EffectiveAction}}</code></td>
+            <td><code>{{.EstCost}}</code></td>
             <td><code>{{.Reasons}}</code></td>
             <td><code>{{.EntryHashShort}}</code></td>
           </tr>

@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	defaultMaxBodyBytes  = 1 << 20 // 1 MiB
-	defaultReadyTimeout  = 2 * time.Second
+	defaultMaxBodyBytes = 1 << 20 // 1 MiB
+	defaultReadyTimeout = 2 * time.Second
 )
 
 // ServerConfig configures the Markov HTTP API server.

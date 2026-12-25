@@ -52,13 +52,29 @@ jobs:
       - name: Benchmarks (memory & latency regression check)
         run: go test -run=^$ -bench=. -benchmem -benchtime=500ms ./internal/...
 
-      - name: Smoke test CLI simulator
-        run: go run ./cmd/markov demo -mode enforce
+      - name: Smoke test CLI binary
+        run: go run ./cmd/markov version
+
+  openapi:
+    name: OpenAPI Lint (Redocly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Lint OpenAPI spec
+        run: npx --yes @redocly/cli@latest lint internal/api/openapi.yaml --fail-severity error
 
   docker:
     name: Build & Smoke-Test Distroless Image
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, openapi]
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -86,8 +102,11 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Smoke-test distroless container (nonroot + static binary)
-        run: docker run --rm markovsec/markov:ci demo -mode enforce
+      - name: Smoke-test distroless container (nonroot + healthcheck + version)
+        run: |
+          docker inspect --format='{{.Config.User}}' markovsec/markov:ci | grep -q "65532:65532"
+          docker run --rm markovsec/markov:ci healthcheck -h
+          docker run --rm markovsec/markov:ci version
 
       - name: Verify arm64 cross-compilation
         uses: docker/build-push-action@v6

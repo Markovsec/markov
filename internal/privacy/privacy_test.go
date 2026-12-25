@@ -29,9 +29,9 @@ func TestNormalizeNGPhone(t *testing.T) {
 }
 
 func TestNormalizeEmail_AntiFarming(t *testing.T) {
-	a := NormalizeEmail("G.o.d.w.i.n+promo1@googlemail.com.")
+	a := NormalizeEmail("A.b.d.u.l+promo1@googlemail.com.")
 	b := NormalizeEmail("Abdul@gmail.com")
-	if a != b || a != "Abdul@gmail.com" {
+	if a != b || a != "abdul@gmail.com" {
 		t.Fatalf("expected canonical gmail match, got %q vs %q", a, b)
 	}
 	if got := NormalizeEmail("bad email@gmail.com"); got != "" {

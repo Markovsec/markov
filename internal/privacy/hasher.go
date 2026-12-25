@@ -89,7 +89,7 @@ func (h *Hasher) HashEntity(namespace, normalizedValue string) string {
 // TokenizeRequest normalizes and hashes all PII fields on a Request strictly in memory.
 // No raw PII is retained in memory or logs after tokenization.
 // The TokenizeRequest function takes a pointer to a markov.Request struct as input and returns a TokenizedIdentity struct containing the hashed representations of the PII fields. The function normalizes each PII field before hashing to ensure consistency and prevent trivial variations from producing different hashes. After tokenization, no raw PII is retained in memory or logs, ensuring that sensitive information is handled securely and in compliance with privacy best practices.
-// The function uses the HashEntity method of the Hasher struct to compute the HMAC-SHA256 hashes for each PII field, applying domain separation through the use of distinct namespaces for each type of PII. This prevents cross-type collisions and ensures that each piece of PII is represented by a unique hash value in the TokenizedIdentity struct.	
+// The function uses the HashEntity method of the Hasher struct to compute the HMAC-SHA256 hashes for each PII field, applying domain separation through the use of distinct namespaces for each type of PII. This prevents cross-type collisions and ensures that each piece of PII is represented by a unique hash value in the TokenizedIdentity struct.
 // The TokenizeRequest function is designed to be safe for concurrent use and can be used in scenarios where sensitive information needs to be processed and stored securely, such as in threat detection systems or privacy-preserving data analysis applications.
 func (h *Hasher) TokenizeRequest(req *markov.Request) TokenizedIdentity {
 	if h == nil || req == nil {
